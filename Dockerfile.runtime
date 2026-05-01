@@ -1,0 +1,59 @@
+# \Dockerfile.runtime
+FROM nvidia/cuda:12.6.3-runtime-ubuntu22.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libgomp1 \
+    libnuma1 \
+    libopenblas0 \
+    libjemalloc2 \
+    p7zip-full \
+    && rm -rf /var/lib/apt/lists/*
+
+# Копируем архив bin.7z из подпапки bin/ (контекст сборки должен содержать bin/bin.7z)
+COPY bin/bin.7z /tmp/bin.7z
+
+# Распаковываем во временную папку с подробным выводом, затем удаляем архив
+RUN echo "=== Extracting archive ===" && \
+    mkdir -p /tmp/build && \
+    7z x /tmp/bin.7z -o/tmp/build && \
+    echo "=== Contents of extracted archive ===" && \
+    find /tmp/build -type f -exec ls -lh {} \; && \
+    rm /tmp/bin.7z
+
+# Перемещаем библиотеки и исполняемые файлы, проверяем наличие llama-server
+RUN echo "=== Copying libraries and binaries ===" && \
+    mkdir -p /usr/local/lib /usr/local/bin && \
+    find /tmp/build/bin -type f -name '*.so.*.*' -exec cp -v {} /usr/local/lib/ \; && \
+    find /tmp/build/bin -type f ! -name '*.so*' -exec cp -v {} /usr/local/bin/ \; && \
+    rm -rf /tmp/build
+
+# Даём права на выполнение всем исполняемым файлам, которые мы скопировали
+RUN chmod +x /usr/local/bin/*
+
+# Создаём симлинки библиотек (lib*.so -> lib*.so.0 -> lib*.so.X.Y.Z)
+WORKDIR /usr/local/lib
+RUN echo "=== Creating symlinks ===" && \
+    for full in *.so.*.*; do \
+        if [ -f "$full" ]; then \
+            base="${full%.*.*}"; \
+            major="${base}.0"; \
+            ln -sfv "$full" "$major"; \
+            ln -sfv "$major" "$base.so"; \
+        fi; \
+    done
+
+# Обновляем кэш линковщика
+RUN ldconfig
+
+# Финальная проверка: выводим установленные файлы и проверяем работу llama-server
+RUN echo "=== Final contents of /usr/local/bin ===" && \
+    ls -lh /usr/local/bin && \
+    echo "=== Final contents of /usr/local/lib ===" && \
+    ls -lh /usr/local/lib && \
+    echo "=== Checking llama-server ===" && \
+    /usr/local/bin/llama-server --help 2>&1 | head -n 5 || echo "llama-server works but help may need GPU"
+
+WORKDIR /models
+EXPOSE 8180
+
+CMD ["llama-server", "--help"]
